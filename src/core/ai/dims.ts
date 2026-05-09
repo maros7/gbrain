@@ -21,6 +21,10 @@ const VOYAGE_OUTPUT_DIMENSION_MODELS = new Set([
   'voyage-code-3',
 ]);
 
+function supportsOpenAIDimensions(modelId: string): boolean {
+  return modelId.startsWith('text-embedding-3') || modelId.startsWith('openai/text-embedding-3');
+}
+
 /**
  * Build the providerOptions blob for embedMany() that pins output dimensions.
  *
@@ -37,7 +41,7 @@ export function dimsProviderOptions(
   switch (implementation) {
     case 'native-openai': {
       // text-embedding-3-* supports dimensions; text-embedding-ada-002 does not.
-      if (modelId.startsWith('text-embedding-3')) {
+      if (supportsOpenAIDimensions(modelId)) {
         return { openai: { dimensions: dims } };
       }
       return undefined;
@@ -48,6 +52,12 @@ export function dimsProviderOptions(
       }
       return undefined;
     }
+    case 'native-vertex': {
+      if (modelId.startsWith('gemini-embedding') || modelId === 'text-embedding-004') {
+        return { openaiCompatible: { dimensions: dims } };
+      }
+      return undefined;
+    }
     case 'native-anthropic':
       // Anthropic has no embedding model.
       return undefined;
@@ -55,6 +65,11 @@ export function dimsProviderOptions(
       // Most openai-compatible providers (Ollama, LM Studio, vLLM, LiteLLM)
       // do not expose a standard dimensions knob. Voyage's compat endpoint is
       // the exception: it accepts output_dimension and defaults to 1024 dims.
+      // GitHub Models also fronts OpenAI's text-embedding-3 models and accepts
+      // the standard `dimensions` override.
+      if (supportsOpenAIDimensions(modelId)) {
+        return { openaiCompatible: { dimensions: dims } };
+      }
       if (VOYAGE_OUTPUT_DIMENSION_MODELS.has(modelId)) {
         return { openaiCompatible: { output_dimension: dims } };
       }

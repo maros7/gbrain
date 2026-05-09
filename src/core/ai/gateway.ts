@@ -81,6 +81,91 @@ const DEFAULT_CHARS_PER_TOKEN = 4;
 /** Default safety factor when a recipe omits it. */
 const DEFAULT_SAFETY_FACTOR = 0.8;
 
+function getProviderApiKey(recipe: Recipe, cfg: AIGatewayConfig): string | undefined {
+  const required = recipe.auth_env?.required ?? [];
+  if (required.length > 0) {
+    return cfg.env[required[0]];
+  }
+  return cfg.env[`${recipe.id.toUpperCase()}_API_KEY`] ?? undefined;
+}
+
+function getOpenAICompatibleHeaders(recipe: Recipe): Record<string, string> | undefined {
+  if (!recipe.request_headers) return undefined;
+  return { ...recipe.request_headers };
+}
+
+function createOpenAICompatibleClient(recipe: Recipe, cfg: AIGatewayConfig) {
+  const baseUrl = cfg.base_urls?.[recipe.id] ?? recipe.base_url_default;
+  if (!baseUrl) throw new AIConfigError(`${recipe.name} requires a base URL.`, recipe.setup_hint);
+  const required = recipe.auth_env?.required ?? [];
+  const apiKey = getProviderApiKey(recipe, cfg) ?? 'unauthenticated';
+  if (required.length > 0 && apiKey === 'unauthenticated') {
+    throw new AIConfigError(`${recipe.name} requires ${required[0]}.`, recipe.setup_hint);
+  }
+  return createOpenAICompatible({
+    name: recipe.id,
+    baseURL: baseUrl,
+    apiKey,
+    headers: getOpenAICompatibleHeaders(recipe),
+  });
+}
+
+async function embedViaVertex(
+  baseUrl: string,
+  apiKey: string,
+  modelId: string,
+  texts: string[],
+  expectedDims: number,
+): Promise<{ embeddings: number[][] }> {
+  const res = await fetch(`${baseUrl}/embeddings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: modelId,
+      input: texts,
+      dimensions: expectedDims,
+      encoding_format: 'float',
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    if (res.status === 401 || res.status === 403) {
+      throw new AIConfigError(
+        `Vertex embedding returned ${res.status}: ${text || 'auth failed'}.`,
+        'Re-export VERTEX_API_KEY (or update the configured token) and retry.',
+      );
+    }
+    if (res.status === 400 || res.status === 404) {
+      throw new AIConfigError(
+        `Vertex embedding returned ${res.status}: ${text || 'invalid request'}.`,
+        `Check provider_base_urls.vertex (${baseUrl}) and confirm model ${modelId} is valid for the configured Vertex endpoint.`,
+      );
+    }
+    throw new AITransientError(`Vertex embedding returned ${res.status}: ${text || 'transient error'}.`);
+  }
+
+  let parsedBody: { data?: Array<{ embedding: number[] }> };
+  try {
+    parsedBody = (await res.json()) as { data?: Array<{ embedding: number[] }> };
+  } catch (err) {
+    throw new AITransientError(
+      `Vertex embedding returned malformed JSON: ${err instanceof Error ? err.message : String(err)}.`,
+    );
+  }
+
+  if (!parsedBody.data || !Array.isArray(parsedBody.data) || parsedBody.data.length !== texts.length) {
+    throw new AITransientError(
+      `Vertex embedding returned unexpected payload shape (expected ${texts.length} embeddings).`,
+    );
+  }
+
+  return { embeddings: parsedBody.data.map(row => row.embedding) };
+}
+
 /** Configure the gateway. Called by cli.ts#connectEngine. Clears cached models. */
 export function configureGateway(config: AIGatewayConfig): void {
   _config = {
@@ -223,6 +308,11 @@ export function isAvailable(touchpoint: TouchpointKind): boolean {
     // Openai-compat recipes with empty models list (e.g. litellm template) require user-provided model
     if (Array.isArray(touchpointConfig.models) && touchpointConfig.models.length === 0 && recipe.id === 'litellm') return false;
 
+    if (recipe.implementation === 'native-vertex') {
+      const baseUrl = _config!.base_urls?.[recipe.id] ?? recipe.base_url_default;
+      if (!baseUrl) return false;
+    }
+
     // For openai-compatible without auth requirements (Ollama local), treat as always-available.
     const required = recipe.auth_env?.required ?? [];
     if (required.length === 0) return true;
@@ -273,31 +363,31 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
         ? (client as any).textEmbeddingModel(modelId)
         : (client as any).embedding(modelId);
     }
+    case 'native-vertex': {
+      const apiKey = getProviderApiKey(recipe, cfg);
+      if (!apiKey) throw new AIConfigError(
+        `Vertex embedding requires ${recipe.auth_env?.required?.[0] ?? 'VERTEX_API_KEY'}.`,
+        recipe.setup_hint,
+      );
+      const baseUrl = cfg.base_urls?.[recipe.id] ?? recipe.base_url_default;
+      if (!baseUrl) throw new AIConfigError(
+        `${recipe.name} embedding requires a base URL.`,
+        recipe.setup_hint,
+      );
+      return {
+        provider: 'vertex.embedding',
+        modelId,
+        __nativeVertex: true,
+        __vertexBaseUrl: baseUrl,
+        __vertexApiKey: apiKey,
+      };
+    }
     case 'native-anthropic':
       throw new AIConfigError(
         `Anthropic has no embedding model. Use openai or google for embeddings.`,
       );
     case 'openai-compatible': {
-      const baseUrl = cfg.base_urls?.[recipe.id] ?? recipe.base_url_default;
-      if (!baseUrl) throw new AIConfigError(
-        `${recipe.name} requires a base URL.`,
-        recipe.setup_hint,
-      );
-      // For openai-compatible, auth is optional (ollama local) but pass a dummy key if unauthenticated.
-      const apiKey = recipe.auth_env?.required[0]
-        ? cfg.env[recipe.auth_env.required[0]]
-        : (cfg.env[`${recipe.id.toUpperCase()}_API_KEY`] ?? 'unauthenticated');
-      if (recipe.auth_env?.required.length && !apiKey) {
-        throw new AIConfigError(
-          `${recipe.name} requires ${recipe.auth_env.required[0]}.`,
-          recipe.setup_hint,
-        );
-      }
-      const client = createOpenAICompatible({
-        name: recipe.id,
-        baseURL: baseUrl,
-        apiKey: apiKey ?? 'unauthenticated',
-      });
+      const client = createOpenAICompatibleClient(recipe, cfg);
       return client.textEmbeddingModel(modelId);
     }
     default:
@@ -489,11 +579,19 @@ async function embedSubBatch(
   modelId: string,
 ): Promise<Float32Array[]> {
   try {
-    const result = await _embedTransport({
-      model,
-      values: texts,
-      providerOptions: providerOpts,
-    });
+    const result = (model as any).__nativeVertex
+      ? await embedViaVertex(
+          (model as any).__vertexBaseUrl,
+          (model as any).__vertexApiKey,
+          modelId,
+          texts,
+          expectedDims,
+        )
+      : await _embedTransport({
+          model,
+          values: texts,
+          providerOptions: providerOpts,
+        });
 
     const first = result.embeddings?.[0];
     if (first && Array.isArray(first) && first.length !== expectedDims) {
@@ -726,16 +824,7 @@ function instantiateExpansion(recipe: Recipe, modelId: string, cfg: AIGatewayCon
       return createAnthropic({ apiKey }).languageModel(modelId);
     }
     case 'openai-compatible': {
-      const baseUrl = cfg.base_urls?.[recipe.id] ?? recipe.base_url_default;
-      if (!baseUrl) throw new AIConfigError(`${recipe.name} requires a base URL.`, recipe.setup_hint);
-      const apiKey = recipe.auth_env?.required[0]
-        ? cfg.env[recipe.auth_env.required[0]]
-        : 'unauthenticated';
-      return createOpenAICompatible({
-        name: recipe.id,
-        baseURL: baseUrl,
-        apiKey: apiKey ?? 'unauthenticated',
-      }).languageModel(modelId);
+      return createOpenAICompatibleClient(recipe, cfg).languageModel(modelId);
     }
   }
 }
@@ -929,18 +1018,7 @@ function instantiateChat(recipe: Recipe, modelId: string, cfg: AIGatewayConfig):
       return createAnthropic({ apiKey }).languageModel(modelId);
     }
     case 'openai-compatible': {
-      const baseUrl = cfg.base_urls?.[recipe.id] ?? recipe.base_url_default;
-      if (!baseUrl) throw new AIConfigError(`${recipe.name} requires a base URL.`, recipe.setup_hint);
-      const required = recipe.auth_env?.required ?? [];
-      const apiKey = required[0] ? cfg.env[required[0]] : 'unauthenticated';
-      if (required.length > 0 && !apiKey) {
-        throw new AIConfigError(`${recipe.name} requires ${required[0]}.`, recipe.setup_hint);
-      }
-      return createOpenAICompatible({
-        name: recipe.id,
-        baseURL: baseUrl,
-        apiKey: apiKey ?? 'unauthenticated',
-      }).languageModel(modelId);
+      return createOpenAICompatibleClient(recipe, cfg).languageModel(modelId);
     }
     default:
       throw new AIConfigError(`Unknown implementation: ${(recipe as any).implementation}`);

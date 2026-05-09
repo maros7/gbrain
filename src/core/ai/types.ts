@@ -21,6 +21,7 @@ export type Implementation =
   | 'native-openai'
   | 'native-google'
   | 'native-anthropic'
+  | 'native-vertex'
   | 'openai-compatible';
 
 export interface EmbeddingTouchpoint {
@@ -127,6 +128,8 @@ export interface Recipe {
   implementation: Implementation;
   /** For openai-compatible tier: default base URL. May be overridden by env or wizard. */
   base_url_default?: string;
+  /** Optional static headers that should be sent on every provider request. */
+  request_headers?: Record<string, string>;
   /** Env var name(s) for auth; first is required, rest are optional. */
   auth_env?: {
     required: string[];
