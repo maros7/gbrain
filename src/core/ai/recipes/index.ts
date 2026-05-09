@@ -15,6 +15,8 @@ import { litellmProxy } from './litellm-proxy.ts';
 import { deepseek } from './deepseek.ts';
 import { groq } from './groq.ts';
 import { together } from './together.ts';
+import { github } from './github.ts';
+import { vertex } from './vertex.ts';
 
 const ALL: Recipe[] = [
   openai,
@@ -26,6 +28,8 @@ const ALL: Recipe[] = [
   deepseek,
   groq,
   together,
+  github,
+  vertex,
 ];
 
 /** Map from `provider:id` key to recipe. */
