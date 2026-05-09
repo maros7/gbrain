@@ -10,7 +10,7 @@ import { configureGateway, embedOne, isAvailable as gwIsAvailable, chat as gwCha
 import { probeOllama, probeLMStudio } from '../core/ai/probes.ts';
 import { loadConfig } from '../core/config.ts';
 import { AIConfigError, AITransientError } from '../core/ai/errors.ts';
-import type { Recipe } from '../core/ai/types.ts';
+import type { AIGatewayConfig, Recipe } from '../core/ai/types.ts';
 
 const SCHEMA_VERSION = 1;
 
@@ -134,22 +134,7 @@ async function runTest(args: string[]): Promise<void> {
 
   // If --model passed, override gateway for this test (touchpoint-aware).
   if (modelArg) {
-    const [providerId, ...modelParts] = modelArg.split(':');
-    const modelId = modelParts.join(':');
-    const recipe = getRecipe(providerId);
-    if (tpArg === 'embedding') {
-      const dims = recipe?.touchpoints.embedding?.default_dims ?? 1536;
-      configureGateway({
-        embedding_model: modelArg,
-        embedding_dimensions: dims,
-        env: { ...process.env },
-      });
-    } else {
-      configureGateway({
-        chat_model: modelArg,
-        env: { ...process.env },
-      });
-    }
+    configureGateway(buildProviderTestGatewayConfig(modelArg, tpArg));
   }
 
   if (!gwIsAvailable(tpArg)) {
@@ -189,6 +174,30 @@ async function runTest(args: string[]): Promise<void> {
       process.exit(4);
     }
   }
+}
+
+export function buildProviderTestGatewayConfig(
+  modelArg: string,
+  touchpoint: TouchpointFilter,
+): AIGatewayConfig {
+  const config = loadConfig();
+  const [providerId] = modelArg.split(':');
+  const recipe = getRecipe(providerId);
+
+  if (touchpoint === 'embedding') {
+    return {
+      embedding_model: modelArg,
+      embedding_dimensions: recipe?.touchpoints.embedding?.default_dims ?? 1536,
+      base_urls: config?.provider_base_urls,
+      env: { ...process.env },
+    };
+  }
+
+  return {
+    chat_model: modelArg,
+    base_urls: config?.provider_base_urls,
+    env: { ...process.env },
+  };
 }
 
 function runEnv(args: string[]): void {
