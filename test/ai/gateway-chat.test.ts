@@ -30,7 +30,7 @@ import { listRecipes, getRecipe } from '../../src/core/ai/recipes/index.ts';
 
 describe('chat touchpoint — recipe registry', () => {
   test('all six chat-capable providers ship a chat touchpoint with supports_subagent_loop', () => {
-    const expected = ['anthropic', 'openai', 'google', 'deepseek', 'groq', 'together'];
+    const expected = ['anthropic', 'openai', 'google', 'deepseek', 'groq', 'together', 'github'];
     for (const id of expected) {
       const r = getRecipe(id);
       expect(r, `recipe missing: ${id}`).toBeDefined();
@@ -60,6 +60,14 @@ describe('chat touchpoint — recipe registry', () => {
     expect(getRecipe('deepseek')!.base_url_default).toBe('https://api.deepseek.com/v1');
     expect(getRecipe('groq')!.base_url_default).toBe('https://api.groq.com/openai/v1');
     expect(getRecipe('together')!.base_url_default).toBe('https://api.together.xyz/v1');
+    expect(getRecipe('github')!.base_url_default).toBe('https://models.github.ai/inference');
+  });
+
+  test('github recipe carries request headers for models API', () => {
+    expect(getRecipe('github')!.request_headers).toEqual({
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2026-03-10',
+    });
   });
 });
 
@@ -94,6 +102,7 @@ describe('chat touchpoint — model resolver + aliases (Codex F-OV-5)', () => {
     expect(() => assertTouchpoint(getRecipe('openai')!, 'chat', 'gpt-5.2')).not.toThrow();
     expect(() => assertTouchpoint(getRecipe('google')!, 'chat', 'gemini-2.0-flash')).not.toThrow();
     expect(() => assertTouchpoint(getRecipe('deepseek')!, 'chat', 'deepseek-chat')).not.toThrow();
+    expect(() => assertTouchpoint(getRecipe('github')!, 'chat', 'openai/gpt-4.1')).not.toThrow();
   });
 
   test('assertTouchpoint rejects chat on embedding-only providers with a fix hint', () => {
@@ -161,6 +170,16 @@ describe('chat touchpoint — gateway config plumbing', () => {
 
   test('isAvailable("chat") returns false when configured provider has no key', () => {
     configureGateway({ chat_model: 'openai:gpt-5.2', env: {} });
+    expect(isAvailable('chat')).toBe(false);
+  });
+
+  test('isAvailable("chat") returns true for github when GITHUB_TOKEN set', () => {
+    configureGateway({ chat_model: 'github:openai/gpt-4.1', env: { GITHUB_TOKEN: 'gh-token' } });
+    expect(isAvailable('chat')).toBe(true);
+  });
+
+  test('isAvailable("chat") returns false for github when token missing', () => {
+    configureGateway({ chat_model: 'github:openai/gpt-4.1', env: {} });
     expect(isAvailable('chat')).toBe(false);
   });
 
